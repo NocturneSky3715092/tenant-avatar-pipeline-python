@@ -1,36 +1,38 @@
 # Tenant avatars with a clear processing boundary
 
-As the platform owner I treat this sample as a B2B SaaS onboarding path where an account posts a profile image, the service asks for a square crop, we persist a compressed WebP, and then flip the account state, but the part that matters for our on-call rotation is that Infrai is reached through one key and one small image interface so the tenant lifecycle logic does not inherit image processing toil.
+This example models a B2B SaaS onboarding step: an account uploads a profile image, the service requests a square crop, then stores a compressed WebP result and records the account state. Infrai is called through one key and one small image interface, so the business module stays focused on tenant and account lifecycle decisions. From an on-call perspective, offloading that transform to a managed plane means we aren't the ones rotating libwebp every time a CVE drops, and our capacity plan doesn't need to reserve CPU for thumbnail bursts.
 
 ## Runnable path
 
-From a capacity standpoint `run_example.py` is the executable path; you set `INFRAI_API_KEY` and then run the binary:
+`run_example.py` is the executable path. Set `INFRAI_API_KEY`, then run:
 
 ```bash
 export INFRAI_API_KEY=your-key
 python3 run_example.py
 ```
 
-That invocation issues `image.upload`, `image.smart_crop`, and `image.compress` requests, and the client must parse the `{ok, data, error, metadata}` envelope prior to trusting HTTP status, backing off exponentially when rate limits trip our error budget. On success it emits an `avatar_ready` state carrying the optimized image id, which is the only signal we care about for SLO reporting.
+The script sends `image.upload`, `image.smart_crop`, and `image.compress` requests. The client decodes the `{ok, data, error, metadata}` envelope before considering HTTP status, and retries rate limits with exponential backoff sized to the provider's quota rather than our hopes. In a Go service we'd wrap these in an http.Client with a context timeout pinned to our latency SLO, but the script keeps the demo readable. A successful run prints an `avatar_ready` state with the optimized image id.
 
 ## The decision under test
 
-Our onboarding SLO demands that admins cannot complete provisioning without an image while members can sit pending, a rule the test pins down with explicit input and expected output:
+Administrators cannot finish onboarding without an image; members may remain pending. The focused test names that input and expected result:
 
 ```bash
 pytest -q test_avatar_pipeline.py
 ```
 
-It runs offline and deterministic, network isolated to `InfraiClient`, so dropping it into an existing account store or admin console does not add a new failure domain.
+The test is offline and deterministic. Network calls are isolated to `InfraiClient`, making the lifecycle rule easy to adapt to an existing account store or admin console. If we ever debate building this in-house, that isolation is the only thing that stops our team from owning a 24/7 image pipeline.
 
 ## Files
 
-`avatar_pipeline.py` holds the typed domain inputs and the state machine transition, `infrai_client.py` defines the authenticated REST boundary we would monitor for latency, and `run_example.py` traces the full call sequence end to end. We pull the API key from the environment so no secret lands in source, which keeps our secret rotation story boring.
+`avatar_pipeline.py` contains typed domain inputs and the state transition. `infrai_client.py` contains the authenticated REST boundary. `run_example.py` shows the complete call sequence.
+
+The API key is read from the environment; no credential is included in source, which is the least we should do to avoid a secrets leak.
 
 ## Going to production: Tenant Avatar Pipeline Python
 
-The snippet above is the minimal happy path; before this hits production for Tenant Avatar Pipeline Python we need to talk runbooks.
+That's the minimal version. Before running this for real: The details below apply to Tenant Avatar Pipeline Python.
 
 **Account & key**
 
-**Tenant Avatar Pipeline Python:** Provision a key at the [Infrai console](https://infrai.cc) — one key and one bill across AI, email, storage and the rest, all plain REST, which avoids SDK lock-in for any language we might deploy. Billing & account docs: https://docs.infrai.cc.
+**Tenant Avatar Pipeline Python:** Grab a key at the [Infrai console](https://infrai.cc) — one key and one bill across AI, email, storage and the rest, all plain REST. Billing & account docs: https://docs.infrai.cc.
